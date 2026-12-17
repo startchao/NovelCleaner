@@ -119,3 +119,53 @@ export function decodeBuffer(buf) {
   }
   return best.replace(/^\uFEFF/, '');
 }
+
+// ── 自訂詞庫 ──────────────────────────────────────────
+// 一行一條：「原文=改成」（也接受 => 、→ 或 Tab 分隔），# 開頭為註解。
+// 原文可以寫簡體（轉換前就鎖住，例如「罗峰=羅峰」）或繁體（轉換後再改，例如「皇後=皇后」）。
+// 「只=只」這種左右相同的寫法，就是擋掉這個詞的轉換。
+const DICT_SEP = /\s*(?:=>|→|=|\t)\s*/;
+const PH_BASE = 0xF0000; // 補充私用區，小說內文不會出現
+
+export function parseDict(text) {
+  const map = new Map();
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = line.split(DICT_SEP);
+    if (m.length < 2) continue;
+    const from = m[0].trim();
+    const to = m.slice(1).join('').trim();
+    if (!from || [...from].some(ch => ch.codePointAt(0) >= PH_BASE)) continue;
+    map.set(from, to);
+  }
+  return [...map].map(([from, to]) => ({ from, to })).sort((a, b) => b.from.length - a.from.length);
+}
+
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// 回傳 { protect, finish, count }：
+// protect(s)  在轉換前把詞庫的原文換成佔位符，轉換器碰不到；
+// finish(s)   轉換後再找一次原文（給寫繁體的規則），最後把佔位符換成目標寫法。
+export function makeDict(entries) {
+  const list = (entries || []).slice(0, 4000);
+  const ph = list.map((_, i) => String.fromCodePoint(PH_BASE + i));
+  const re = list.length ? new RegExp(list.map(e => reEsc(e.from)).join('|'), 'gu') : null;
+  const index = new Map(list.map((e, i) => [e.from, i]));
+  const phRe = /[\u{F0000}-\u{FFFFD}]/gu;
+  const stats = { count: 0 };
+  const lock = (s) => (re ? s.replace(re, m => ph[index.get(m)]) : s);
+  return {
+    size: list.length,
+    stats,
+    protect: lock,
+    finish(s) {
+      return lock(s).replace(phRe, ch => {
+        const i = ch.codePointAt(0) - PH_BASE;
+        if (i >= list.length) return ch;
+        stats.count++;
+        return list[i].to;
+      });
+    },
+  };
+}

@@ -1,7 +1,7 @@
 // 執行：npm test（需先 npm ci）。檢查簡轉繁、拆字修復、編碼判斷不會改錯字。
 import assert from 'node:assert/strict';
 import { Converter } from 'opencc-js';
-import { fixBrokenWords, makeToTraditional, decodeBuffer, OPENCC_TARGET } from '../src/convert.js';
+import { fixBrokenWords, makeToTraditional, decodeBuffer, OPENCC_TARGET, parseDict, makeDict } from '../src/convert.js';
 
 const tw = makeToTraditional(Converter({ from: 'cn', to: OPENCC_TARGET.tw }), 'tw');
 const std = makeToTraditional(Converter({ from: 'cn', to: OPENCC_TARGET.std }), 'std');
@@ -76,6 +76,33 @@ const gbBytes = Uint8Array.from([0xCE,0xD2,0xCB,0xB5,0xD5,0xE2,0xB8,0xF6,0xC3,0x
 check('GB18030 檔', decodeBuffer(gbBytes.buffer), '我说这个门有人在家，');
 check('Big5 長文', decodeBuffer(Uint8Array.from(Array(200).fill([...big5Bytes]).flat()).buffer).slice(0, 10), '我說這個門有人在家，');
 check('UTF-8 檔', decodeBuffer(new TextEncoder().encode('\uFEFF我說這個門').buffer), '我說這個門');
+
+// 9. 自訂詞庫：固定寫法、擋掉轉換、修正轉錯
+const withDict = (text, src, conv = s => tw(fixBrokenWords(s))) => { const d = makeDict(parseDict(text)); return d.finish(conv(d.protect(src))); };
+const dictText = `# 註解要略過
+罗峰=羅峰
+皇後=皇后
+只=只
+视频=視頻
+發財 => 发财
+  空白也行 → 空白也可以
+壞行沒有等號
+
+太后=太后`;
+check('詞庫 解析條數', String(parseDict(dictText).length), '7');
+check('詞庫 長的先套', parseDict('罗=羅\n罗峰=洛峰').map(e => e.from).join(','), '罗峰,罗');
+check('詞庫 人名固定（簡體原文）', withDict(dictText, '罗峰拔出刀'), '羅峰拔出刀');
+check('詞庫 擋掉轉換（左右相同）', withDict(dictText, '只有一只猫'), '只有一只貓');
+check('詞庫 蓋過台灣用詞表', withDict(dictText, '看视频'), '看視頻');
+check('詞庫 修繁體結果（繁體原文）', withDict('裡=裏', '里面'), '裏面');
+check('詞庫 改成別的寫法', withDict(dictText, '恭喜發財'), '恭喜发财');
+check('詞庫 箭頭分隔', withDict(dictText, '空白也行'), '空白也可以');
+check('詞庫 不影響其他字', withDict(dictText, '软件和网络'), '軟體和網路');
+check('詞庫 長詞優先', withDict('罗=羅\n罗峰=洛峰', '罗峰和罗'), '洛峰和羅');
+check('詞庫 不轉換時也套用', withDict(dictText, '罗峰', s => s), '羅峰');
+check('詞庫 空詞庫不變', withDict('', '守城的士兵'), '守城的士兵');
+check('詞庫 特殊符號原文', withDict('(笑)=（笑）\nA.I.=AI', '他(笑)说A.I.'), '他（笑）說AI');
+{ const d = makeDict(parseDict('罗峰=羅峰')); d.finish(tw(d.protect('罗峰见罗峰'))); check('詞庫 替換計數', String(d.stats.count), '2'); }
 
 if (failed) { console.error(`\n${failed} 項失敗`); process.exit(1); }
 console.log('\n全部通過');

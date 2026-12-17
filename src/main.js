@@ -1,7 +1,12 @@
 import './style.css';
-import { fixBrokenWords, decodeBuffer, makeToTraditional, OPENCC_TARGET } from './convert.js';
+import { fixBrokenWords, decodeBuffer, makeToTraditional, OPENCC_TARGET, parseDict, makeDict } from './convert.js';
 
-const APP_VERSION = '1.3.3';
+const APP_VERSION = '1.4.0';
+const DICT_KEY = 'novelcleaner.customDict';
+const DICT_EXAMPLE = '# 一行一條：原文=改成（# 開頭是註解）\n# 罗峰=羅峰      ← 人名固定寫法（原文寫簡體或繁體都可以）\n# 皇後=皇后      ← 修正轉錯的字\n# 只=只          ← 左右一樣＝這個詞不要轉換';
+
+function loadDict() { try { return localStorage.getItem(DICT_KEY) || ''; } catch { return ''; } }
+function saveDict(text) { try { localStorage.setItem(DICT_KEY, text); } catch {} }
 
 const state = {
   file: null,
@@ -14,6 +19,7 @@ const state = {
   mode: 'tw',
   output: 'txt',
   paragraphMax: 220,
+  dict: loadDict(),
   stats: null,
   opts: {
     removeAds: true,
@@ -54,12 +60,40 @@ function render() {
     <section class="card"><div class="sec-title">03 處理選項</div><div class="opts">${optRows()}</div>
       <div class="grid two" style="margin-top:12px"><label>長段落檢查門檻<input class="textin" id="paragraphMax" type="number" min="120" max="800" step="20" value="${state.paragraphMax}"></label><p class="hint">預設不硬切句子，只標記過長段落；如果要自動切，才打開「長段落自動切分」。</p></div><div class="seg" style="margin-top:12px"><button data-mode="tw" class="${state.mode==='tw'?'on':''}">台灣用詞</button><button data-mode="hk" class="${state.mode==='hk'?'on':''}">香港用詞</button><button data-mode="std" class="${state.mode==='std'?'on':''}">標準繁體</button></div>
     </section>
+    <section class="card"><div class="sec-title">03-2 自訂詞庫</div>
+      <p class="hint">人名、專有名詞固定寫法，或擋掉某個轉換。一行一條「原文=改成」，存在這台裝置的瀏覽器裡，下次打開還在。內文、書名和檔名都會套用。</p>
+      <textarea class="dict" id="dictText" spellcheck="false" placeholder="${esc(DICT_EXAMPLE)}">${esc(state.dict)}</textarea>
+      <div class="dict-actions"><span class="hint" id="dictCount">${dictCountText()}</span><label class="filebtn ghost">匯入 TXT<input id="dictImport" type="file" accept=".txt,text/plain" hidden></label><button class="ghost" id="dictExport" type="button" ${state.dict.trim()?'':'disabled'}>匯出 TXT</button></div>
+    </section>
     <section class="card"><div class="sec-title">04 輸出格式</div><div class="seg"><button data-output="txt" class="${state.output==='txt'?'on':''}">處理後 TXT</button><button data-output="epub" class="${state.output==='epub'?'on':''}">HTML（過渡）</button></div></section>
     <section class="card"><div class="actions"><button class="primary" id="run">⚡ ${state.files.length > 1 ? `批次處理 ${state.files.length} 檔` : '開始處理'}</button><button class="ghost" id="downloadTxt" ${state.clean?'':'disabled'}>${state.batchResults.length > 1 ? '下載全部 TXT' : '下載 TXT'}</button><button class="ghost" id="downloadEpub" ${state.clean && state.batchResults.length <= 1?'':'disabled'}>下載 HTML</button></div>${statsHtml()}</section>
     <section class="card"><div class="sec-title">05 處理紀錄</div><div class="log" id="log">${state.stats ? esc(state.stats.log.join('\n')) : '尚未處理。'}</div></section>
     <section class="card"><div class="sec-title">06 預覽</div><textarea readonly>${esc(state.clean.slice(0, 12000))}</textarea><p class="hint">預覽最多顯示前 12,000 字；下載會輸出完整內容。</p></section>
   </main>`;
   bind();
+}
+
+function dictCountText() {
+  const n = parseDict(state.dict).length;
+  return n ? `目前 ${n} 條規則` : '目前沒有規則';
+}
+
+async function importDict(file) {
+  if (!file) return;
+  const text = decodeBuffer(await file.arrayBuffer());
+  const merged = [state.dict.trim(), text.trim()].filter(Boolean).join('\n');
+  state.dict = merged + '\n';
+  saveDict(state.dict);
+  render();
+}
+
+function exportDict() {
+  const blob = new Blob([state.dict], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '轉書坊自訂詞庫.txt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 function fileSummary() {
@@ -120,6 +154,9 @@ function bind() {
   $('#downloadTxt')?.addEventListener('click', () => downloadText());
   $('#downloadEpub')?.addEventListener('click', () => downloadEpub());
   $('#forceRefresh')?.addEventListener('click', forceRefreshApp);
+  $('#dictText')?.addEventListener('input', e => { state.dict = e.target.value; saveDict(state.dict); const c = $('#dictCount'); if (c) c.textContent = dictCountText(); const x = $('#dictExport'); if (x) x.disabled = !state.dict.trim(); });
+  $('#dictImport')?.addEventListener('change', e => importDict(e.target.files[0]));
+  $('#dictExport')?.addEventListener('click', exportDict);
 }
 
 async function forceRefreshApp() {
@@ -186,8 +223,8 @@ async function processNovel() {
     const author = targets.length === 1 ? (state.author || item.author) : item.author;
     const result = await processRawNovel(item.raw, item.file, title, author);
     // 書名、作者也轉繁體，下載檔名才不會是簡體（閱讀器遇到簡體檔名可能顯示不出來）
-    const titleOut = state.opts.convertTraditional ? toTraditional(title) : title;
-    const authorOut = state.opts.convertTraditional ? toTraditional(author) : author;
+    const titleOut = convertMeta(title);
+    const authorOut = convertMeta(author);
     results.push({ ...item, ...result, title: titleOut, author: authorOut });
   }
   state.batchResults = results;
@@ -200,6 +237,14 @@ async function processNovel() {
   render();
 }
 
+function convertMeta(s) {
+  if (!s) return s;
+  const dict = makeDict(parseDict(state.dict));
+  let out = dict.protect(s);
+  if (state.opts.convertTraditional) out = toTraditional(out);
+  return dict.finish(out);
+}
+
 async function processRawNovel(raw, file, title, author) {
   const log = [];
   let lines = raw.replace(/\r\n?/g, '\n').split('\n');
@@ -210,11 +255,17 @@ async function processRawNovel(raw, file, title, author) {
   lines = lines.map(l => l.replace(/\u00a0/g, ' ').replace(/[ \t]+$/g, ''));
   if (state.opts.removeAds) lines = removeAds(lines, stats);
   if (state.opts.removeSeparators) lines = removeSeparators(lines, stats);
+  const dict = makeDict(parseDict(state.dict));
+  if (dict.size) lines = lines.map(dict.protect);
   if (state.opts.fixBrokenWords) lines = lines.map(fixBrokenWords);
   if (state.opts.convertTraditional) {
     activeConverter = await getOpenCCConverter();
     lines = lines.map(toTraditional);
     log.push(`已使用 OpenCC 轉換為${state.mode === 'hk' ? '香港繁體' : state.mode === 'std' ? '標準繁體' : '台灣繁體'}`);
+  }
+  if (dict.size) {
+    lines = lines.map(dict.finish);
+    log.push(`已套用自訂詞庫：${dict.size} 條規則，替換 ${dict.stats.count.toLocaleString()} 處`);
   }
   if (state.opts.normalizeBrackets) lines = normalizeBrackets(lines, log);
   if (state.opts.extractChapterMarkers) lines = extractEmbeddedChapterMarkers(lines, log);
