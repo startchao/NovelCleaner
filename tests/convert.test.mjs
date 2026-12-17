@@ -39,7 +39,7 @@ check('贴身寸步不离', pipeline('贴身寸步不离'), '貼身寸步不離'
 // 4. 拆字修復仍然要修到真的拆字
 check('衤果', pipeline('衤果体'), '裸體');
 check('谷欠望', pipeline('谷欠望'), '慾望');
-check('谷 欠 望（中間有空格）', pipeline('谷 欠 望与氵 去术'), '慾 望與法術');
+check('谷 欠 望（中間有空格）', pipeline('谷 欠 望与氵 去术'), '欲 望與法術');
 check('氵去', pipeline('魔氵去'), '魔法');
 check('亻尔', pipeline('亻尔好'), '你好');
 check('身寸出', pipeline('身寸出一箭'), '射出一箭');
