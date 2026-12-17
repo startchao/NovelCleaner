@@ -1,6 +1,7 @@
 import './style.css';
+import { fixBrokenWords, decodeBuffer, makeToTraditional, OPENCC_TARGET } from './convert.js';
 
-const APP_VERSION = '1.3.2';
+const APP_VERSION = '1.3.3';
 
 const state = {
   file: null,
@@ -36,10 +37,6 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const phraseMap = [
-  ['里面','裡面'],['这里','這裡'],['这','這'],['个','個'],['为','為'],['与','與'],['后','後'],['说','說'],['时','時'],['会','會'],['来','來'],['对','對'],['过','過'],['没','沒'],['见','見'],['门','門'],['开','開'],['关','關'],['点','點'],['头','頭'],['发','發'],['长','長'],['万','萬'],['东','東'],['风','風'],['云','雲'],['国','國'],['体','體'],['语','語'],['书','書'],['号','號'],['杀','殺'],['稳','穩'],['卫','衛'],['护','護'],['镇','鎮'],['魔','魔'],['司','司'],['鲜','鮮'],['血','血'],['众','眾'],['气','氣'],['给','給'],['从','從'],['当','當'],['则','則'],['还','還'],['无','無'],['将','將'],['师','師'],['义','義'],['变','變'],['处','處'],['经','經'],['线','線'],['网','網'],['页','頁'],['章节','章節'],['标题','標題'],['台湾','台灣'],['香港','香港']
-];
-const hkMap = [['裡','裏'],['台','臺']];
 let activeConverter = null;
 let converterCache = null;
 
@@ -85,8 +82,8 @@ function optRows() {
   const defs = [
     ['removeAds','廣告與網站名過濾','移除爬蟲網站插入的廣告、網址、熱門書名堆疊與閱讀提示'],
     ['removeSeparators','分隔線清除','移除 ===、---、~~~、＊ 等純符號行'],
-    ['fixBrokenWords','修復拆字詞彙','修正「谷欠→欲、氵去→法、身寸→射」等常見避審拆字'],
-    ['convertTraditional','簡體→繁體轉換','改用 OpenCC 轉換：台灣、香港、標準繁體三種模式'],
+    ['fixBrokenWords','修復拆字詞彙','修正「衤果→裸、谷欠→欲、氵去→法、身寸→射」等避審拆字；會避開「山谷欠缺、女干部、路口交叉」這類正常詞'],
+    ['convertTraditional','簡體→繁體轉換','OpenCC 轉換：台灣用詞＝台灣字形＋安全詞表（軟體、網路、影片…，不會把「的士兵」轉成「計程車兵」）；另有香港、標準繁體；書名與下載檔名也會一起轉繁體'],
     ['dedupeChapterTitles','重複章節名稱清理','處理圖三到圖五那種同章名、日期、作者、空白頁重複問題'],
     ['removeFrontMatter','移除章節前雜訊','刪除章名後緊接的日期、作者、來源、空白 metadata 行'],
     ['normalizeSpacing','空白與段落整理','合併過多空行、整理全形空白與標點周圍空格'],
@@ -180,14 +177,6 @@ async function loadFiles(fileList) {
   render();
 }
 
-function decodeBuffer(buf) {
-  const tryDecode = enc => { try { return new TextDecoder(enc, { fatal: false }).decode(buf); } catch { return ''; } };
-  const utf8 = tryDecode('utf-8');
-  const bad = (utf8.match(/�/g) || []).length;
-  if (bad < 8) return utf8.replace(/^\uFEFF/, '');
-  return (tryDecode('gb18030') || tryDecode('big5') || utf8).replace(/^\uFEFF/, '');
-}
-
 async function processNovel() {
   if (!state.raw && !state.files.length) return alert('請先選擇 TXT / MD 檔案');
   const targets = state.files.length ? state.files : [{ file: state.file, raw: state.raw, title: state.title || state.file?.name?.replace(/\.(txt|md)$/i, '') || 'novel', author: state.author }];
@@ -196,7 +185,10 @@ async function processNovel() {
     const title = targets.length === 1 ? (state.title || item.title) : item.title;
     const author = targets.length === 1 ? (state.author || item.author) : item.author;
     const result = await processRawNovel(item.raw, item.file, title, author);
-    results.push({ ...item, ...result, title, author });
+    // 書名、作者也轉繁體，下載檔名才不會是簡體（閱讀器遇到簡體檔名可能顯示不出來）
+    const titleOut = state.opts.convertTraditional ? toTraditional(title) : title;
+    const authorOut = state.opts.convertTraditional ? toTraditional(author) : author;
+    results.push({ ...item, ...result, title: titleOut, author: authorOut });
   }
   state.batchResults = results;
   state.file = results[0].file;
@@ -324,27 +316,21 @@ function findAdKeywordWindow(hits) {
 function removeSeparators(lines, stats) {
   return lines.filter(l => { const t = l.trim(); const hit = /^[=\-—_~＊*·•。\s]{3,}$/.test(t); if (hit) stats.removedSeparators++; return !hit; });
 }
-function fixBrokenWords(s) {
-  return s.replace(/谷\s*欠/g, '欲').replace(/氵\s*去/g, '法').replace(/身\s*寸/g, '射').replace(/口\s*交/g, '咬').replace(/忄\s*青/g, '情').replace(/亻\s*爾/g, '你').replace(/女\s*干/g, '奸');
-}
 async function getOpenCCConverter() {
   if (!converterCache) {
-    const { Converter } = await import('opencc-js');
-    converterCache = {
-      tw: Converter({ from: 'cn', to: 'tw' }),
-      hk: Converter({ from: 'cn', to: 'hk' }),
-      std: Converter({ from: 'cn', to: 't' }),
-    };
+    try {
+      const { Converter } = await import('opencc-js');
+      converterCache = Object.fromEntries(Object.entries(OPENCC_TARGET).map(([mode, to]) => [mode, Converter({ from: 'cn', to })]));
+    } catch (error) {
+      console.warn('OpenCC 載入失敗，改用逐字備援', error);
+      converterCache = {};
+    }
   }
-  return converterCache[state.mode] || converterCache.tw;
+  return makeToTraditional(converterCache[state.mode] || null, state.mode);
 }
 
 function toTraditional(s) {
-  let out = activeConverter ? activeConverter(s) : s;
-  // Small post-fix fallback for crawler fragments or custom wording not covered by OpenCC.
-  for (const [a,b] of phraseMap) out = out.replaceAll(a,b);
-  if (state.mode === 'hk') for (const [a,b] of hkMap) out = out.replaceAll(a,b);
-  return out;
+  return activeConverter ? activeConverter(s) : s;
 }
 function normalizeSpacing(lines) {
   const out = [];
